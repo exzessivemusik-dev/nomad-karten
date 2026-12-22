@@ -1,0 +1,42 @@
+name: Karten packen
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [build.mjs, .github/workflows/karten.yml]
+  schedule:
+    - cron: "17 2 3 */3 *"
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: karten
+  cancel-in-progress: true
+jobs:
+  packen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 25 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Platz schaffen
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h /
+      - name: Deutschland aus OpenStreetMap berechnen
+        run: |
+          curl -fsSL -o planetiler.jar https://github.com/onthegomap/planetiler/releases/download/v0.11.2/planetiler.jar
+          java -Xmx11g -jar planetiler.jar --download --area=germany --output=data/de.mbtiles --minzoom=12 --maxzoom=14 --only-layers=water,waterway,landcover,landuse,transportation,transportation_name,water_name,place,mountain_peak,boundary,poi --languages=de --nodemap-type=sparsearray --storage=mmap
+          rm -rf data/sources data/tmp; ls -la data; df -h /
+      - name: Für NOMAD packen
+        run: node build.mjs data/de.mbtiles out/v1 && cp README.md out/ && du -sh out
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: out }
+      - id: deploy
+        uses: actions/deploy-pages@v4
