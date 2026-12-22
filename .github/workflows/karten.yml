@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         include:
           - { id: de, area: germany }
@@ -27,6 +28,9 @@ jobs:
           - { id: be, area: belgium }
           - { id: cz, area: czech-republic }
           - { id: dk, area: denmark }
+          - { id: sk, area: slovakia }
+          - { id: hu, area: hungary }
+          - { id: gr, area: greece }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -34,7 +38,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - name: Platz schaffen
-        if: matrix.id == 'de'
+        if: contains(fromJSON('["de","fr","it","gb","pl","es","no","se"]'), matrix.id)
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h /
       - name: Aus OpenStreetMap berechnen
         run: |
@@ -74,7 +78,7 @@ jobs:
         with: { node-version: 24 }
       - uses: actions/download-artifact@v4
         with: { pattern: land-*, path: site, merge-multiple: true }
-      - run: cp README.md site/ && node build.mjs verzeichnis site
+      - run: cp README.md site/ && HAUPT=1 node build.mjs verzeichnis site at,ch,lu,nl,be,cz,dk,sk,hu,gr
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: site }

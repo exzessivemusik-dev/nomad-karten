@@ -1,7 +1,7 @@
 // tools/karten/build.ts
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { fork } from "node:child_process";
 import { availableParallelism } from "node:os";
 
@@ -390,11 +390,30 @@ function toLand(ring, lat, lon) {
   return inside ? 0 : best;
 }
 function landCells(ring) {
-  const out2 = [], lo = ring.map((p) => p[0]), la = ring.map((p) => p[1]);
-  for (let x = X(Math.min(...lo), 12) - 1; x <= X(Math.max(...lo), 12) + 1; x++) for (let y = Y(Math.max(...la), 12) - 1; y <= Y(Math.min(...la), 12) + 1; y++) {
-    const lat = latOf(y + 0.5, 12), lon = lonOf(x + 0.5, 12);
-    if (toLand(ring, lat, lon) < 4.5) out2.push({ k: `${x}/${y}`, x, y, lat, lon });
+  const out2 = [], la = ring.map((p) => p[1]), lo = ring.map((p) => p[0]), y0 = Y(Math.max(...la), 12) - 1, y1 = Y(Math.min(...la), 12) + 1, x0 = X(Math.min(...lo), 12) - 1, x1 = X(Math.max(...lo), 12) + 1, W = x1 - x0 + 1, hit = new Uint8Array(W * (y1 - y0 + 1)), lat = (y) => latOf(y + 0.5, 12), lon = (x) => lonOf(x + 0.5, 12);
+  for (let y = y0; y <= y1; y++) {
+    const b = lat(y), c = [];
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [ax, ay] = ring[j], [bx, by] = ring[i];
+      if (ay > b !== by > b) c.push((bx - ax) * (b - ay) / (by - ay) + ax);
+    }
+    c.sort((a, b2) => a - b2);
+    for (let x = x0, n = 0; x <= x1; x++) {
+      const l = lon(x);
+      while (n < c.length && c[n] <= l) n++;
+      if (n & 1) hit[(y - y0) * W + x - x0] = 1;
+    }
   }
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [ax, ay] = ring[j], [bx, by] = ring[i], n = Math.max(ay, by) + 0.045, s = Math.min(ay, by) - 0.045, d = 0.045 / Math.cos(n * Math.PI / 180);
+    for (let y = Math.max(y0, Y(n, 12)); y <= Math.min(y1, Y(s, 12)); y++) for (let x = Math.max(x0, X(Math.min(ax, bx) - d, 12)); x <= Math.min(x1, X(Math.max(ax, bx) + d, 12)); x++) {
+      const q = (y - y0) * W + x - x0;
+      if (hit[q]) continue;
+      const la2 = lat(y), l = lon(x), kx = 111.2 * Math.cos(la2 * Math.PI / 180), px = (ax - l) * kx, py = (ay - la2) * 111.2, dx = (bx - ax) * kx, dy = (by - ay) * 111.2, t = Math.max(0, Math.min(1, -(px * dx + py * dy) / (dx * dx + dy * dy || 1)));
+      if (Math.hypot(px + t * dx, py + t * dy) < 4.5) hit[q] = 1;
+    }
+  }
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) if (hit[(y - y0) * W + x - x0]) out2.push({ k: `${x}/${y}`, x, y, lat: lat(y), lon: lon(x) });
   return out2;
 }
 var netOf = (c) => {
@@ -426,6 +445,7 @@ var LAND = [{ id: "he", name: "Hessen", rings: [HESSEN] }, ...lands_default.trim
 })].sort((a, b) => a.name.localeCompare(b.name, "de"));
 
 // src/packs.ts
+var BASE = "https://exzessivemusik-dev.github.io/nomad-karten/v1/";
 var packOf = (k) => {
   const [x, y] = k.split("/").map(Number);
   return { p: `${x >> 3}_${y >> 3}`, i: 2 + (x & 7) * 8 + (y & 7) };
@@ -441,6 +461,7 @@ function box(list) {
   }
   return o;
 }
+var V2 = BASE.replace("v1/", "v2/");
 
 // node_modules/@mapbox/point-geometry/index.js
 function Point(x, y) {
@@ -1399,7 +1420,7 @@ var NET = process.env.TILES ?? "https://tiles.openfreemap.org/planet";
 var gz = (b) => new Uint8Array(gzipSync(new Uint8Array(b), { level: 9 }));
 var ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 var welt = JSON.parse(readFileSync(new URL("./welt.json", import.meta.url), "utf8"));
-var EXTRA = { ch: ["li"], it: ["sm", "va"], es: ["ad"], fr: ["mc"] };
+var EXTRA = { ch: ["li"], it: ["sm", "va"], es: ["ad"], fr: ["mc"], gb: ["im"] };
 var de = land === "de";
 var core = de ? LAND.flatMap((l) => l.rings) : welt[land]?.rings ?? [];
 var rings = de ? core : [...core, ...(EXTRA[land] ?? []).flatMap((x) => welt[x]?.rings ?? [])];
@@ -1457,16 +1478,25 @@ var lowTile = async (k) => {
   return [k, gz(encode([{ b, q: 1024, tol: 1.25 }]))];
 };
 if (src === "verzeichnis") {
-  const lands = readdirSync(`${out}/v2`).filter((d) => existsSync(`${out}/v2/${d}/entry.json`)).map((d) => JSON.parse(readFileSync(`${out}/v2/${d}/entry.json`, "utf8"))).sort((a, b) => a.name.localeCompare(b.name, "de")), eu = existsSync(`${out}/v2/eu/teile.json`) ? JSON.parse(readFileSync(`${out}/v2/eu/teile.json`, "utf8")) : null;
-  if (!existsSync(`${out}/v1/index.json`)) throw new Error("Deutschland fehlt");
-  writeFileSync(`${out}/v2/catalog.json`, JSON.stringify({ v: 1, eu, lands }));
-  let sum = 0;
-  const walk = (d) => {
-    for (const f of readdirSync(d, { withFileTypes: true })) f.isDirectory() ? walk(`${d}/${f.name}`) : sum += statSync(`${d}/${f.name}`).size;
-  };
-  walk(out);
-  console.log(lands.map((l) => `${l.name}: ${l.mb} MB Felder, ${l.low} MB \xDCbersicht, ${l.cells} Felder`).join("\n"), "\nEuropa:", eu && eu.parts.reduce((a, b) => a + b, 0) / 1e6, "MB\nSeite gesamt:", sum / 1e6, "MB");
-  if (sum > 98e7) throw new Error("Zu gro\xDF f\xFCr GitHub Pages");
+  const size = (d) => existsSync(d) ? readdirSync(d, { withFileTypes: true }).reduce((n, f) => n + (f.isDirectory() ? size(`${d}/${f.name}`) : statSync(`${d}/${f.name}`).size), 0) : 0, order = land === "de" ? [] : land.split(","), limit = Number(process.env.GRENZE ?? 96e7);
+  if (process.env.HAUPT && !existsSync(`${out}/v1/index.json`)) throw new Error("Deutschland fehlt");
+  const eu = existsSync(`${out}/v2/eu/teile.json`) ? JSON.parse(readFileSync(`${out}/v2/eu/teile.json`, "utf8")) : null;
+  let sum = size(`${out}/v1`) + size(`${out}/v2/eu`);
+  const lands = [];
+  for (const d of readdirSync(`${out}/v2`).filter((d2) => existsSync(`${out}/v2/${d2}/entry.json`)).sort((a, b) => (order.indexOf(a) + 99) % 99 - (order.indexOf(b) + 99) % 99)) {
+    const n = size(`${out}/v2/${d}`), e = JSON.parse(readFileSync(`${out}/v2/${d}/entry.json`, "utf8"));
+    if (sum + n > limit) {
+      console.log(`PASST NICHT: ${e.name}, ${n / 1e6} MB`);
+      rmSync(`${out}/v2/${d}`, { recursive: true });
+      continue;
+    }
+    sum += n;
+    lands.push(e);
+    console.log(`${e.name}: ${e.mb} MB Felder, ${e.low} MB \xDCbersicht, ${e.cells} Felder`);
+  }
+  writeFileSync(`${out}/v2/catalog.json`, JSON.stringify({ v: 1, eu, lands: lands.sort((a, b) => a.name.localeCompare(b.name, "de")) }));
+  console.log("Seite gesamt:", sum / 1e6, "MB");
+  if (!lands.length) throw new Error("Keine L\xE4nder");
 } else if (src === "europa") {
   mkdirSync(out, { recursive: true });
   const ks = [], lim = Number(process.env.EUZ ?? 8), W = Object.entries(welt).map(([, w]) => w.rings).flat().map((r) => ({ r, b: box4([r]) }));
