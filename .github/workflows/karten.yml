@@ -39,7 +39,7 @@ jobs:
       - name: Aus OpenStreetMap berechnen
         run: |
           curl -fsSL --retry 5 -o planetiler.jar https://github.com/onthegomap/planetiler/releases/download/v0.11.2/planetiler.jar
-          java -Xmx11g -jar planetiler.jar --download --area=${{ matrix.area }} --output=data/karte.mbtiles --minzoom=12 --maxzoom=14 --only-layers=water,waterway,landcover,landuse,transportation,transportation_name,water_name,place,mountain_peak,boundary,poi --languages=de --nodemap-type=sparsearray --storage=mmap
+          for i in 1 2 3 4; do java -Xmx11g -jar planetiler.jar --download --area=${{ matrix.area }} --output=data/karte.mbtiles --minzoom=12 --maxzoom=14 --only-layers=water,waterway,landcover,landuse,transportation,transportation_name,water_name,place,mountain_peak,boundary,poi --languages=de --nodemap-type=sparsearray --storage=mmap && break; [ $i = 4 ] && exit 1; echo "Neuer Versuch"; sleep $((i * 60)); done
           rm -rf data/sources data/tmp; ls -la data
       - name: Für NOMAD packen
         run: |
