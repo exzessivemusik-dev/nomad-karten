@@ -1,7 +1,7 @@
 // tools/karten/build.ts
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { fork } from "node:child_process";
 import { availableParallelism } from "node:os";
 
@@ -1394,24 +1394,39 @@ function slim(buf, z = 14) {
 }
 
 // tools/karten/build.ts
-var [, , src, out = "out", part] = process.argv;
+var [, , src, out = "out", land = "de", part] = process.argv;
 var NET = process.env.TILES ?? "https://tiles.openfreemap.org/planet";
 var gz = (b) => new Uint8Array(gzipSync(new Uint8Array(b), { level: 9 }));
 var ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
-var cells = () => {
-  const m = /* @__PURE__ */ new Map();
-  for (const l of LAND) for (const r of l.rings) for (const c of landCells(r)) m.set(c.k, c);
-  return m;
+var welt = JSON.parse(readFileSync(new URL("./welt.json", import.meta.url), "utf8"));
+var EXTRA = { ch: ["li"], it: ["sm", "va"], es: ["ad"], fr: ["mc"] };
+var de = land === "de";
+var core = de ? LAND.flatMap((l) => l.rings) : welt[land]?.rings ?? [];
+var rings = de ? core : [...core, ...(EXTRA[land] ?? []).flatMap((x) => welt[x]?.rings ?? [])];
+var all = /* @__PURE__ */ new Map();
+if (src !== "europa" && src !== "verzeichnis") for (const r of rings) for (const c of landCells(r)) all.set(c.k, c);
+var inAny = (rs, la, lo) => rs.some((r) => toLand(r, la, lo) === 0);
+var box4 = (rs) => {
+  const p = rs.flat(), x = p.map((q) => q[0]), y = p.map((q) => q[1]);
+  return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)];
 };
-var all = cells();
-var rings = LAND.flatMap((l) => l.rings);
-var inLand = (la, lo) => rings.some((r) => toLand(r, la, lo) === 0);
+var [bw, bs, be, bn] = rings.length ? box4(rings) : [0, 0, 0, 0];
+var others = Object.entries(welt).filter(([k]) => k !== land).flatMap(([, w]) => w.rings).filter((r) => {
+  const [a, b, c, d] = box4([r]);
+  return a < be + 0.3 && c > bw - 0.3 && b < bn + 0.3 && d > bs - 0.3;
+});
 var edge = (c) => {
-  for (let i = 0; i < 8; i++) {
-    const a = i * Math.PI / 4;
-    if (!inLand(c.lat + Math.sin(a) * 6 / 111.2, c.lon + Math.cos(a) * 6 / (111.2 * Math.cos(c.lat * Math.PI / 180)))) return true;
+  for (let i = 0; i < 9; i++) {
+    const a = i * Math.PI / 4, d = i === 8 ? 0 : 6, la = c.lat + Math.sin(a) * d / 111.2, lo = c.lon + Math.cos(a) * d / (111.2 * Math.cos(c.lat * Math.PI / 180));
+    if (de ? !inAny(rings, la, lo) : inAny(others, la, lo)) return true;
   }
   return false;
+};
+var over = () => {
+  if (de) return overview();
+  const o = [];
+  for (let z = 0; z <= 8; z++) for (let x = X(bw - 0.15, z); x <= X(be + 0.15, z); x++) for (let y = Y(bn + 0.1, z); y <= Y(bs - 0.1, z); y++) o.push(`${z}/${x}/${y}`);
+  return o;
 };
 var tpl = "";
 var net = async (k) => {
@@ -1441,7 +1456,47 @@ var lowTile = async (k) => {
   const b = slim(await net(k), parseInt(k));
   return [k, gz(encode([{ b, q: 1024, tol: 1.25 }]))];
 };
-if (part) {
+if (src === "verzeichnis") {
+  const lands = readdirSync(`${out}/v2`).filter((d) => existsSync(`${out}/v2/${d}/entry.json`)).map((d) => JSON.parse(readFileSync(`${out}/v2/${d}/entry.json`, "utf8"))).sort((a, b) => a.name.localeCompare(b.name, "de")), eu = existsSync(`${out}/v2/eu/teile.json`) ? JSON.parse(readFileSync(`${out}/v2/eu/teile.json`, "utf8")) : null;
+  if (!existsSync(`${out}/v1/index.json`)) throw new Error("Deutschland fehlt");
+  writeFileSync(`${out}/v2/catalog.json`, JSON.stringify({ v: 1, eu, lands }));
+  let sum = 0;
+  const walk = (d) => {
+    for (const f of readdirSync(d, { withFileTypes: true })) f.isDirectory() ? walk(`${d}/${f.name}`) : sum += statSync(`${d}/${f.name}`).size;
+  };
+  walk(out);
+  console.log(lands.map((l) => `${l.name}: ${l.mb} MB Felder, ${l.low} MB \xDCbersicht, ${l.cells} Felder`).join("\n"), "\nEuropa:", eu && eu.parts.reduce((a, b) => a + b, 0) / 1e6, "MB\nSeite gesamt:", sum / 1e6, "MB");
+  if (sum > 98e7) throw new Error("Zu gro\xDF f\xFCr GitHub Pages");
+} else if (src === "europa") {
+  mkdirSync(out, { recursive: true });
+  const ks = [], lim = Number(process.env.EUZ ?? 8), W = Object.entries(welt).map(([, w]) => w.rings).flat().map((r) => ({ r, b: box4([r]) }));
+  for (let z = 0; z <= lim; z++) for (let x = X(-25, z); x <= X(42, z); x++) for (let y = Y(71.4, z); y <= Y(34.2, z); y++) {
+    const w = lonOf(x, z), e = lonOf(x + 1, z), n2 = latOf(y, z), s = latOf(y + 1, z);
+    if (z < 5 || W.some(({ r, b }) => b[0] < e && b[2] > w && b[1] < n2 && b[3] > s && (r.some(([a, c]) => a >= w && a <= e && c >= s && c <= n2) || toLand(r, (n2 + s) / 2, (w + e) / 2) === 0 || toLand(r, n2, w) === 0 || toLand(r, s, e) === 0))) ks.push(`${z}/${x}/${y}`);
+  }
+  console.log(ks.length, "Kacheln");
+  const t = await many(ks, 8, lowTile), parts = [];
+  let cur = [], n = 0;
+  const flush = () => {
+    if (!cur.length) return;
+    const b = box(cur);
+    writeFileSync(`${out}/${parts.length}.bin`, b);
+    parts.push(b.length);
+    cur = [];
+    n = 0;
+  };
+  for (const x of t) {
+    cur.push(x);
+    n += x[1].length;
+    if (n > 25e5) flush();
+  }
+  flush();
+  for (let z = 0; z <= lim; z++) {
+    const q = t.filter((x) => parseInt(x[0]) === z);
+    console.log("Stufe", z, q.length, Math.round(q.reduce((s, x) => s + x[1].length, 0) / 1024), "KB");
+  }
+  writeFileSync(`${out}/teile.json`, JSON.stringify({ date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), n: ks.length, parts }));
+} else if (part) {
   const [i, n] = part.split("/").map(Number), db = new DatabaseSync(src, { readOnly: true }), get = db.prepare("select tile_data as d from tiles where zoom_level=? and tile_column=? and tile_row=?");
   const local = (k) => {
     const [z, x, y] = k.split("/").map(Number), r = get.get(z, x, 2 ** z - 1 - y);
@@ -1486,20 +1541,19 @@ if (part) {
   console.log(`${all.size} Felder, ${n} Prozesse`);
   const rs = await Promise.all(Array.from({ length: n }, (_, i) => new Promise((ok, no) => {
     let r;
-    const c = fork(process.argv[1], [src, out, `${i}/${n}`]);
+    const c = fork(process.argv[1], [src, out, land, `${i}/${n}`]);
     c.on("message", (m) => {
       r = m;
     });
     c.on("exit", (code) => code || !r ? no(new Error(`Teil ${i} abgebrochen`)) : ok(r));
   })));
-  const base = box(await many(overview(), 4, lowTile));
+  const base = box(await many(over(), 4, lowTile));
   writeFileSync(`${out}/base.bin`, base);
-  const packs = Object.assign({}, ...rs.map((r) => r.res)), ix = { v: 1, date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), base: base.length, packs };
+  const packs = Object.assign({}, ...rs.map((r) => r.res)), ix = { v: 1, date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), base: base.length, packs, ...de ? {} : { rings } };
   writeFileSync(`${out}/index.json`, JSON.stringify(ix));
   const mb = (f) => Math.round(Object.values(packs).reduce((s, l) => s + f(l), 0) / 1e5) / 10, sum = { pakete: Object.keys(packs).length, uebersichtMB: Math.round((mb((l) => l[0]) + base.length / 1e6) * 10) / 10, felderMB: mb((l) => l.slice(2).reduce((s, x) => s + x, 0)), randfelder: rs.reduce((s, r) => s + r.edges, 0), leer: rs.reduce((s, r) => s + r.empty, 0), minuten: Math.round((Date.now() - t0) / 6e3) / 10 };
   console.log(sum);
-  void latOf;
-  void lonOf;
+  if (!de) writeFileSync(`${out}/entry.json`, JSON.stringify({ id: land, name: welt[land].name + (land === "ch" ? " und Liechtenstein" : ""), date: ix.date, mb: sum.felderMB, low: sum.uebersichtMB, cells: all.size, box: [bw, bs, be, bn] }));
   if (!process.env.PROBE && sum.leer > all.size * 0.05) throw new Error("Zu viele leere Felder");
   if (sum.uebersichtMB + sum.felderMB > 950) throw new Error("Zu gro\xDF f\xFCr GitHub Pages");
 }

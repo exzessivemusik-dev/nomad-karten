@@ -3,23 +3,30 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [build.mjs, .github/workflows/karten.yml]
+    paths: [build.mjs, welt.json, .github/workflows/karten.yml]
   schedule:
     - cron: "17 2 3 */3 *"
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: karten
   cancel-in-progress: true
 jobs:
-  packen:
+  land:
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: de, area: germany }
+          - { id: at, area: austria }
+          - { id: ch, area: switzerland }
+          - { id: lu, area: luxembourg }
+          - { id: nl, area: netherlands }
+          - { id: be, area: belgium }
+          - { id: cz, area: czech-republic }
+          - { id: dk, area: denmark }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -27,16 +34,49 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - name: Platz schaffen
+        if: matrix.id == 'de'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h /
-      - name: Deutschland aus OpenStreetMap berechnen
+      - name: Aus OpenStreetMap berechnen
         run: |
-          curl -fsSL -o planetiler.jar https://github.com/onthegomap/planetiler/releases/download/v0.11.2/planetiler.jar
-          java -Xmx11g -jar planetiler.jar --download --area=germany --output=data/de.mbtiles --minzoom=12 --maxzoom=14 --only-layers=water,waterway,landcover,landuse,transportation,transportation_name,water_name,place,mountain_peak,boundary,poi --languages=de --nodemap-type=sparsearray --storage=mmap
-          rm -rf data/sources data/tmp; ls -la data; df -h /
+          curl -fsSL --retry 5 -o planetiler.jar https://github.com/onthegomap/planetiler/releases/download/v0.11.2/planetiler.jar
+          java -Xmx11g -jar planetiler.jar --download --area=${{ matrix.area }} --output=data/karte.mbtiles --minzoom=12 --maxzoom=14 --only-layers=water,waterway,landcover,landuse,transportation,transportation_name,water_name,place,mountain_peak,boundary,poi --languages=de --nodemap-type=sparsearray --storage=mmap
+          rm -rf data/sources data/tmp; ls -la data
       - name: Für NOMAD packen
-        run: node build.mjs data/de.mbtiles out/v1 && cp README.md out/ && du -sh out
+        run: |
+          if [ "${{ matrix.id }}" = de ]; then D=site/v1; else D=site/v2/${{ matrix.id }}; fi
+          node build.mjs data/karte.mbtiles $D ${{ matrix.id }}
+          du -sh site
+      - uses: actions/upload-artifact@v4
+        with: { name: "land-${{ matrix.id }}", path: site, retention-days: 3, compression-level: 0 }
+  europa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: node build.mjs europa site/v2/eu
+      - uses: actions/upload-artifact@v4
+        with: { name: land-eu, path: site, retention-days: 3, compression-level: 0 }
+  veroeffentlichen:
+    needs: [land, europa]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { pattern: land-*, path: site, merge-multiple: true }
+      - run: cp README.md site/ && node build.mjs verzeichnis site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
-        with: { path: out }
+        with: { path: site }
       - id: deploy
         uses: actions/deploy-pages@v4
